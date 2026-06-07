@@ -766,6 +766,7 @@ encode_reply(Status, TABMReq, Message, Opts) ->
                             andalso not is_list(V)
                             andalso Key =/= <<"body">>
                             andalso Key =/= <<"data">>
+                            andalso Key =/= <<"content-length">>
                     end,
                     Message,
                     Opts
@@ -1299,6 +1300,21 @@ cors_get_test() ->
         <<"*">>,
         hb_ao:get(<<"access-control-allow-origin">>, Res, LocalOpts)
     ).
+
+content_length_not_forwarded_for_encoded_reply_test() ->
+    {200, Headers, EncodedBody} =
+        encode_reply(
+            200,
+            #{ <<"require-codec">> => <<"application/json">> },
+            #{
+                <<"content-length">> => <<"999">>,
+                <<"status">> => 200,
+                <<"body">> => <<"ok">>
+            },
+            #{}
+        ),
+    ?assertNot(maps:is_key(<<"content-length">>, Headers)),
+    ?assert(byte_size(EncodedBody) > 0).
 
 ans104_wasm_test() ->
     ServerStore = [hb_test_utils:test_store()],
