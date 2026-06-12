@@ -37,7 +37,7 @@
 -export([priv_remaining/2, priv_store_remaining/2, priv_store_remaining/3]).
 -export([verify_hashpath/2]).
 -export([term_to_path_parts/1, term_to_path_parts/2, from_message/3]).
--export([matches/2, to_binary/1, regex_matches/2, normalize/1]).
+-export([matches/2, to_binary/1, do_to_binary/1, regex_matches/2, normalize/1]).
 -include("include/hb.hrl").
 -include_lib("eunit/include/eunit.hrl").
 
@@ -260,11 +260,15 @@ term_to_path_parts(Integer, _Opts) when is_integer(Integer) ->
 term_to_path_parts({as, DevName, Msgs}, _Opts) ->
     [{as, hb_ao:normalize_key(DevName), Msgs}].
 
-%% @doc Convert a path of any form to a binary.
+%% @doc Convert a path of any form to a binary, normalizing away empty,
+%% leading, and trailing `/' segments.
 to_binary(Path) ->
     Parts = binary:split(do_to_binary(Path), <<"/">>, [global, trim_all]),
     iolist_to_binary(lists:join(<<"/">>, Parts)).
 
+%% @doc Convert a path of any form to a binary without the `/'-splitting
+%% normalization of `to_binary/1'. Binaries are returned verbatim, so opaque
+%% keys (e.g. raw Arweave IDs containing `/' bytes) survive intact.
 do_to_binary(Path) when is_list(Path) ->
     case hb_util:is_string_list(Path) of
         false ->

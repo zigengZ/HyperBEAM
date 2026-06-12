@@ -109,7 +109,7 @@ ensure_dir(DataDirPath) ->
 %% @returns `{ok, composite}` for group entries, `{ok, simple}` for regular
 %%          values, or `{error, not_found}`.
 type(Opts, #{ <<"type">> := Key }, _NodeOpts) ->
-    case read_resolved(Opts, hb_path:to_binary(Key)) of
+    case read_resolved(Opts, hb_path:do_to_binary(Key)) of
         {ok, _ResolvedKey, <<"group">>} -> {ok, composite};
         {ok, _ResolvedKey, _Value} -> {ok, simple};
         not_found -> {error, not_found}
@@ -136,7 +136,7 @@ write(#{ <<"read-only">> := true }, _Req, _NodeOpts) when is_map(_Req) ->
 write(Opts, Req, _NodeOpts) when is_map(Req) ->
     maps:fold(
         fun(Path, Value, ok) ->
-            write(Opts, hb_path:to_binary(Path), Value);
+            write(Opts, hb_path:do_to_binary(Path), Value);
            (_Path, _Value, Error) ->
             Error
         end,
@@ -182,7 +182,7 @@ write(Opts, Path, Value) ->
 %% @returns `{ok, Value}` on success, `{composite, Keys}` for groups, or
 %%          `{error, not_found}` on failure
 read(Opts, #{ <<"read">> := Path }, _NodeOpts) ->
-    case read_resolved(Opts, hb_path:to_binary(Path)) of
+    case read_resolved(Opts, hb_path:do_to_binary(Path)) of
         {ok, ResolvedPath, <<"group">>} ->
             {composite, hb_util:ok(list_children(Opts, ResolvedPath))};
         {ok, _ResolvedPath, Value} ->
@@ -193,7 +193,7 @@ read(Opts, #{ <<"read">> := Path }, _NodeOpts) ->
 
 read_resolved(#{<<"name">> := Name} = Opts, Path) ->
     StartTime = erlang:monotonic_time(),
-    case do_read_resolved(Opts, hb_path:to_binary(Path)) of
+    case do_read_resolved(Opts, hb_path:do_to_binary(Path)) of
         {ok, _ResolvedPath, _Value} = Result ->
             sample_metrics(Name, StartTime, hit),
             Result;
@@ -673,6 +673,26 @@ basic_test() ->
     ?assertEqual(ok, Res),
     {ok, Value} = test_read(StoreOpts, <<"Hello">>),
     ?assertEqual(Value, <<"World2">>),
+    ok = test_stop(StoreOpts).
+
+%% @doc Binary keys must be stored and read verbatim, even when they contain
+%% bytes that coincide with the path separator (e.g. raw Arweave IDs with
+%% leading, trailing, or consecutive `/' bytes).
+opaque_binary_key_roundtrip_test() ->
+    StoreOpts = hb_test_utils:test_store(?MODULE),
+    test_reset(StoreOpts),
+    Keys = [
+        << $/, "leading-slash-key" >>,
+        << "trailing-slash-key", $/ >>,
+        << "consecutive", $/, $/, "slash-key" >>
+    ],
+    lists:foreach(
+        fun(Key) ->
+            ok = hb_store:write(StoreOpts, #{ Key => Key }, #{}),
+            ?assertEqual({ok, Key}, hb_store:read(StoreOpts, Key, #{}))
+        end,
+        Keys
+    ),
     ok = test_stop(StoreOpts).
 
 %% @doc List test - verifies prefix-based key listing functionality.
