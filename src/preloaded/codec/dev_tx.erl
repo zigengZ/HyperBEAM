@@ -139,12 +139,11 @@ to(TX, _Req, _Opts) when is_record(TX, tx) -> {ok, TX};
 to(RawTABM, Req, Opts) when is_map(RawTABM) ->
     % Ensure that the TABM is fully loaded if the `bundle` key is set to true.
     ?event({to, {inbound, RawTABM}, {req, Req}}),
-    MaybeCommitment = hb_message:commitment(
-        #{ <<"commitment-device">> => <<"tx@1.0">> },
-        RawTABM,
-        Opts
-    ),
-    IsBundle = lib_arweave_common:is_bundle(MaybeCommitment, Req, Opts),
+    CommitmentSpec = #{ <<"commitment-device">> => <<"tx@1.0">> },
+    MaybeCommitment0 = hb_message:commitment(CommitmentSpec, RawTABM, Opts),
+    IsBundle = lib_arweave_common:is_bundle(MaybeCommitment0, Req, Opts),
+    MaybeCommitment =
+        lib_arweave_common:commitment(CommitmentSpec, RawTABM, IsBundle, Opts),
     MaybeBundle = lib_arweave_common:maybe_load(RawTABM, IsBundle, Opts),
     ?event({to, {raw_tabm, RawTABM}, {is_bundle, IsBundle}, {maybe_bundle, MaybeBundle}, {req, Req}, {opts, Opts}}),
     % Calculate and normalize the `data', if applicable.

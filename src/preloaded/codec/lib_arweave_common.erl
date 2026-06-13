@@ -5,6 +5,7 @@
 -export([with_commitments/8]).
 -export([is_bundle/3, maybe_load/3, data/4, tags/5, excluded_tags/3]).
 -export([siginfo/4, fields_to_tx/4]).
+-export([commitment/4]).
 -export([bundle_header/2, bundle_header/3]).
 -include("include/hb.hrl").
 
@@ -40,13 +41,16 @@ to(Binary, _Req, _Opts) when is_binary(Binary) ->
 to(TX, _Req, _Opts) when is_record(TX, tx) ->
     {ok, TX};
 to(RawTABM, Req, Opts) when is_map(RawTABM) ->
-    MaybeCommitment =
+    CommitmentSpec = #{ <<"commitment-device">> => <<"ans104@1.0">> },
+    MaybeCommitment0 =
         hb_message:commitment(
-            #{ <<"commitment-device">> => <<"ans104@1.0">> },
+            CommitmentSpec,
             RawTABM,
             Opts
         ),
-    IsBundle = is_bundle(MaybeCommitment, Req, Opts),
+    IsBundle = is_bundle(MaybeCommitment0, Req, Opts),
+    MaybeCommitment =
+        select_commitment(CommitmentSpec, RawTABM, IsBundle, MaybeCommitment0, Opts),
     MaybeBundle = maybe_load(RawTABM, IsBundle, Opts),
     Data = data(MaybeBundle, Req, fun lib_arweave_common:to/3, Opts),
     TX0 =
@@ -437,13 +441,82 @@ is_bundle(_, Req, Opts) ->
         false -> hb_util:atom(hb_ao:get(<<"bundle">>, Opts, false, Opts))
     end.
 
+commitment(Spec, Msg, PreferBundle, Opts) ->
+    select_commitment(
+        Spec,
+        Msg,
+        PreferBundle,
+        hb_message:commitment(Spec, Msg, Opts),
+        Opts
+    ).
+
+select_commitment(_Spec, _Msg, _PreferBundle, Match = {ok, _, _}, _Opts) ->
+    Match;
+select_commitment(_Spec, _Msg, _PreferBundle, not_found, _Opts) ->
+    not_found;
+select_commitment(Spec, Msg, PreferBundle, multiple_matches, Opts) ->
+    Matches = hb_message:commitments(Spec, Msg, Opts),
+    case preferred_commitment(Matches, PreferBundle, Opts) of
+        {ID, Commitment} -> {ok, ID, Commitment};
+        false -> multiple_matches
+    end.
+
+preferred_commitment(Matches, PreferBundle, Opts) when map_size(Matches) > 0 ->
+    Ordered = lists:sort(maps:to_list(Matches)),
+    BundleMatches =
+        [
+            Pair
+        ||
+            Pair = {_ID, Commitment} <- Ordered,
+            hb_util:atom(
+                hb_maps:get(<<"bundle">>, Commitment, false, Opts)
+            ) =:= PreferBundle
+        ],
+    preferred_commitment_from_candidates(
+        case BundleMatches of
+            [] -> Ordered;
+            _ -> BundleMatches
+        end,
+        Opts
+    );
+preferred_commitment(_Matches, _PreferBundle, _Opts) ->
+    false.
+
+preferred_commitment_from_candidates(Candidates, Opts) ->
+    case
+        [
+            Pair
+        ||
+            Pair = {_ID, Commitment} <- Candidates,
+            hb_maps:get(<<"original-tags">>, Commitment, undefined, Opts)
+                =/= undefined
+        ]
+    of
+        [Preferred | _] ->
+            Preferred;
+        [] ->
+            case
+                [
+                    Pair
+                ||
+                    Pair = {_ID, Commitment} <- Candidates,
+                    hb_maps:get(<<"signature">>, Commitment, undefined, Opts)
+                        =/= undefined
+                ]
+            of
+                [Preferred | _] -> Preferred;
+                [] -> hd(Candidates)
+            end
+    end.
+
 %% @doc Determine if the message should be loaded from the cache and re-converted
 %% to the TABM format. We do this if the `bundle' key is set to true.
 maybe_load(RawTABM, true, Opts) ->
     % Convert back to the fully loaded structured@1.0 message, then
     % convert to TABM with bundling enabled.
-    Structured = hb_message:convert(RawTABM, <<"structured@1.0">>, Opts),
-    Loaded = hb_cache:ensure_all_loaded(Structured, Opts),
+    LoadOpts = Opts#{ <<"load-all-commitments">> => true },
+    Structured = hb_message:convert(RawTABM, <<"structured@1.0">>, LoadOpts),
+    Loaded = hb_cache:ensure_all_loaded(Structured, LoadOpts),
     % Convert to TABM with bundling enabled.
     LoadedTABM =
         hb_message:convert(
@@ -453,10 +526,10 @@ maybe_load(RawTABM, true, Opts) ->
                 <<"device">> => <<"structured@1.0">>,
                 <<"bundle">> => true
             },
-            Opts
+            LoadOpts
         ),
-    % Ensure the commitments from the original message are the only
-    % ones in the fully loaded message, recursively for nested maps.
+    % Preserve commitments from the original message while keeping the
+    % additional signed commitments loaded for nested bundle items.
     replace_commitments_recursive(LoadedTABM, RawTABM);
 maybe_load(RawTABM, false, _Opts) ->
     RawTABM.
@@ -467,9 +540,13 @@ replace_commitments_recursive(LoadedTABM, RawTABM)
     LoadedTABM2 =
         case maps:find(<<"commitments">>, RawTABM) of
             {ok, RawCommitments} ->
-                LoadedTABM#{ <<"commitments">> => RawCommitments };
+                LoadedCommitments = maps:get(<<"commitments">>, LoadedTABM, #{}),
+                LoadedTABM#{
+                    <<"commitments">> =>
+                        maps:merge(LoadedCommitments, RawCommitments)
+                };
             error ->
-                maps:remove(<<"commitments">>, LoadedTABM)
+                LoadedTABM
         end,
     maps:map(
         fun(<<"commitments">>, Value) ->
